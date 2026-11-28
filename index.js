@@ -19,7 +19,7 @@ import {
     makeThumbnail, blobToBase64, DEFAULT_PARAMS, EXTENSION_NAME,
 } from './lib/store.js';
 import {
-    MODELS, SAMPLERS, SCHEDULERS, SIZE_PRESETS, BASE_TAGS, isV4Model,
+    MODELS, SAMPLERS, SCHEDULERS, SIZE_PRESETS, BASE_TAGS, isV5Model, isModernNaiModel,
     normalizeTags, subtractPrompt, resolvePrompt, adjustWeight, getTagRangeAtCaret, splitTags,
 } from './lib/prompt-tools.js';
 import { extractImageMetadata } from './lib/png-metadata.js';
@@ -32,7 +32,7 @@ import {
 
 const extensionFolderPath = new URL('.', import.meta.url).pathname.replace(/\/$/, '');
 /** panel.html 캐시 무효화용 — UI를 바꿀 때 올린다 */
-const PANEL_VERSION = 2;
+const PANEL_VERSION = 3;
 
 /** 패널 작업 상태 (팝업이 닫혀도 유지) */
 let state = null;
@@ -269,13 +269,29 @@ const CHECK_MAP = {
     sm: '#ss_sm',
     sm_dyn: '#ss_sm_dyn',
     use_coords: '#ss_use_coords',
+    transparent: '#ss_transparent',
 };
+
+function updateModelCapabilities($p) {
+    const v5 = isV5Model(getState().model);
+    $p.find('#ss_transparent').prop('disabled', !v5);
+    $p.find('#ss_transparent_wrap').toggleClass('ss-disabled', !v5)
+        .attr('title', v5 ? 'V5 네이티브 알파 채널로 투명 배경을 생성합니다.' : '투명 배경 출력은 V5 전용입니다.');
+    $p.find('#ss_variety').prop('disabled', v5);
+    $p.find('#ss_vibe_enabled').prop('disabled', v5);
+    $p.find('#ss_vibe_add').toggleClass('disabled', v5);
+    $p.find('#ss_v5_source_notice').prop('hidden', !v5);
+    $p.find('#ss_vibe_hint').text(v5
+        ? 'V5용 Vibe Transfer는 아직 출시되지 않았습니다. 저장된 이미지는 유지되며 요청에는 포함되지 않습니다.'
+        : 'v4 모델은 서버에서 encode-vibe 로 인코딩 후 전송됩니다(캐시됨). ST 기본 백엔드에서는 무시됩니다.');
+}
 
 function syncUiFromState($p) {
     const s = getState();
     const settings = getSettings();
 
     fillSelect($p.find('#ss_model'), MODELS, s.model);
+    $p.find('#ss_model').data('ssModel', s.model);
     fillSelect($p.find('#ss_sampler'), SAMPLERS, s.sampler);
     fillSelect($p.find('#ss_scheduler'), SCHEDULERS, s.scheduler);
 
@@ -313,6 +329,7 @@ function syncUiFromState($p) {
     renderVibes($p);
     renderReferences($p);
     renderGallery($p);
+    updateModelCapabilities($p);
 }
 
 function readUiToState($p) {
@@ -330,10 +347,15 @@ function readUiToState($p) {
 
 function renderCharacters($p) {
     const s = getState();
+    const v5 = isV5Model(s.model);
     const $wrap = $p.find('#ss_characters').empty();
 
     s.characters.forEach((character, index) => {
-        const center = character.center ?? defaultCenter(index, s.characters.length);
+        const fallback = defaultCenter(index, s.characters.length);
+        const center = {
+            x: Math.min(1, Math.max(0, Number(character.center?.x ?? fallback.x))),
+            y: Math.min(1, Math.max(0, Number(character.center?.y ?? fallback.y))),
+        };
         const $card = $(`
             <div class="ss-char" data-index="${index}">
                 <div class="ss-char-head">
@@ -353,8 +375,11 @@ function renderCharacters($p) {
                 </div>
                 <div class="ss-char-pos">
                     <span class="ss-char-pos-label">위치</span>
-                    ${centerGridHtml(center)}
-                    <span class="ss-char-pos-value">${center.x.toFixed(1)} , ${center.y.toFixed(1)}</span>
+                    ${v5 ? `
+                        <label class="ss-char-axis">X <input type="range" class="ss-char-center ss-char-center-x" min="0" max="1" step="0.01" value="${center.x}"></label>
+                        <label class="ss-char-axis">Y <input type="range" class="ss-char-center ss-char-center-y" min="0" max="1" step="0.01" value="${center.y}"></label>
+                    ` : centerGridHtml(center)}
+                    <span class="ss-char-pos-value">${center.x.toFixed(v5 ? 2 : 1)} , ${center.y.toFixed(v5 ? 2 : 1)}</span>
                 </div>
             </div>
         `);
@@ -454,8 +479,9 @@ function updateReferenceSummary($p) {
         return;
     }
 
-    $summary.text(`레퍼런스 ${total}장 (전체 ${globalRef} + 캐릭터 ${charRefs})${total > MAX_DIRECTOR_REFERENCES ? ` — ${MAX_DIRECTOR_REFERENCES}장 초과분은 전송되지 않음` : ''}`);
-    $summary.toggleClass('ss-warn', total > MAX_DIRECTOR_REFERENCES);
+    const v5 = isV5Model(s.model);
+    $summary.text(`레퍼런스 ${total}장 (전체 ${globalRef} + 캐릭터 ${charRefs})${v5 ? ' — V5 미전송' : total > MAX_DIRECTOR_REFERENCES ? ` — ${MAX_DIRECTOR_REFERENCES}장 초과분은 전송되지 않음` : ''}`);
+    $summary.toggleClass('ss-warn', v5 || total > MAX_DIRECTOR_REFERENCES);
 }
 
 function styleCardHtml(style) {
@@ -823,6 +849,30 @@ function bindPanel($p) {
         updateAnlasChip($p);
     });
 
+    $p.on('change', '#ss_model', () => {
+        const $model = $p.find('#ss_model');
+        const previous = String($model.data('ssModel') ?? '');
+        const current = String($model.val() ?? '');
+        if (!isV5Model(previous) && isV5Model(current)) {
+            Object.assign(getState(), {
+                steps: 23,
+                scale: 7,
+                sm: false,
+                sm_dyn: true,
+                decrisper: true,
+                variety_boost: false,
+            });
+            for (const key of ['steps', 'scale']) $p.find(FIELD_MAP[key]).val(getState()[key]);
+            for (const key of ['sm', 'sm_dyn', 'decrisper', 'variety_boost']) {
+                $p.find(CHECK_MAP[key]).prop('checked', !!getState()[key]);
+            }
+            toast('info', 'V5 공식 기본값(23 steps · Guidance 7 · DYN/Decrisper)을 적용했습니다.');
+        }
+        $model.data('ssModel', current);
+        updateModelCapabilities($p);
+        renderCharacters($p);
+    });
+
     $p.on('change', '#ss_size', function () {
         const value = String($(this).val() ?? '');
         if (!value) return;
@@ -868,7 +918,7 @@ function bindPanel($p) {
             : getTagRangeAtCaret(value, element.selectionStart);
         if (!range.text.trim()) return;
 
-        const replaced = adjustWeight(range.text, event.key === 'ArrowUp' ? 0.1 : -0.1, isV4Model(getState().model));
+        const replaced = adjustWeight(range.text, event.key === 'ArrowUp' ? 0.1 : -0.1, isModernNaiModel(getState().model));
         element.value = value.slice(0, range.start) + replaced + value.slice(range.end);
         element.selectionStart = range.start;
         element.selectionEnd = range.start + replaced.length;
@@ -899,6 +949,19 @@ function bindPanel($p) {
         $card.find('.ss-grid-cell').removeClass('active');
         $cell.addClass('active');
         $card.find('.ss-char-pos-value').text(`${character.center.x.toFixed(1)} , ${character.center.y.toFixed(1)}`);
+        persistState();
+    });
+
+    // V5는 작은 고정 격자 대신 캔버스 전체에서 자유 좌표를 지원한다.
+    $p.on('input change', '.ss-char-center', function () {
+        const $card = $(this).closest('.ss-char');
+        const character = getState().characters[Number($card.data('index'))];
+        if (!character) return;
+        character.center = {
+            x: Number($card.find('.ss-char-center-x').val()),
+            y: Number($card.find('.ss-char-center-y').val()),
+        };
+        $card.find('.ss-char-pos-value').text(`${character.center.x.toFixed(2)} , ${character.center.y.toFixed(2)}`);
         persistState();
     });
 
@@ -1156,7 +1219,10 @@ function bindPanel($p) {
     });
 
     /* 바이브 / 레퍼런스 */
-    $p.on('click', '#ss_vibe_add', () => openFilePicker($p, $p.find('#ss_vibe_input')));
+    $p.on('click', '#ss_vibe_add', () => {
+        if (isV5Model(getState().model)) return toast('info', 'V5용 Vibe Transfer는 아직 지원되지 않습니다.');
+        openFilePicker($p, $p.find('#ss_vibe_input'));
+    });
     $p.on('change', '#ss_vibe_input', async function () {
         for (const file of this.files ?? []) {
             const info = await fileToImageInfo(file);
@@ -1534,7 +1600,7 @@ function bindDropzone($p) {
 
 function metaToParams(meta) {
     const params = {};
-    for (const key of ['model', 'width', 'height', 'steps', 'scale', 'cfg_rescale', 'sampler', 'scheduler', 'sm', 'sm_dyn', 'variety_boost', 'decrisper']) {
+    for (const key of ['model', 'width', 'height', 'steps', 'scale', 'cfg_rescale', 'sampler', 'scheduler', 'sm', 'sm_dyn', 'variety_boost', 'decrisper', 'transparent']) {
         if (meta[key] !== undefined && meta[key] !== '') params[key] = meta[key];
     }
     return params;
@@ -1990,20 +2056,28 @@ async function runGenerate($p) {
         ? seedValue
         : null;   // 비었거나 -1이면 서버가 난수 생성
 
+    const v5 = isV5Model(s.model);
+    const hasVibe = s.vibeEnabled && s.vibes.some(v => v?.base64 && v.enabled !== false);
+    const hasReference = (s.ref?.enabled && s.ref?.base64)
+        || s.characters.some(c => c.enabled !== false && c.ref?.base64 && c.ref.enabled !== false);
+    if (v5 && (hasVibe || hasReference)) {
+        toast('info', 'V5는 아직 Vibe Transfer와 Precise Reference를 지원하지 않아 이번 요청에서 제외합니다.');
+    }
+
     // 레퍼런스(전역 + 캐릭터별)는 NAI가 허용하는 캔버스로 미리 맞춰둔다 — 매 장 반복할 필요 없음
-    const preparedRef = s.ref?.enabled && s.ref?.base64
+    const preparedRef = !v5 && s.ref?.enabled && s.ref?.base64
         ? { ...s.ref, base64: await letterboxReference(s.ref.base64) }
         : null;
 
     const preparedCharacters = [];
     for (const character of s.characters) {
         const ref = character.ref;
-        preparedCharacters.push(ref?.base64 && ref.enabled !== false
+        preparedCharacters.push(!v5 && ref?.base64 && ref.enabled !== false
             ? { ...character, ref: { ...ref, base64: await letterboxReference(ref.base64) } }
             : character);
     }
 
-    const refCount = (preparedRef ? 1 : 0)
+    const refCount = v5 ? 0 : (preparedRef ? 1 : 0)
         + preparedCharacters.filter(c => c.enabled !== false && c.ref?.base64 && c.ref.enabled !== false).length;
     if (refCount > MAX_DIRECTOR_REFERENCES) {
         toast('warning', `레퍼런스가 ${refCount}장입니다. 앞의 ${MAX_DIRECTOR_REFERENCES}장만 전송됩니다.`);
@@ -2028,7 +2102,7 @@ async function runGenerate($p) {
                 prompt: resolvePrompt(s.prompt, { normalize }),
                 negative: resolvePrompt(s.negative, { normalize }),
                 characters: preparedCharacters.map(c => ({ ...c, prompt: resolvePrompt(c.prompt, { normalize }) })),
-                vibes: s.vibeEnabled ? s.vibes : [],
+                vibes: !v5 && s.vibeEnabled ? s.vibes : [],
                 ref: preparedRef,
                 seed: fixedSeed === null ? RANDOM_SEED : fixedSeed,
             };

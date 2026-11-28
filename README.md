@@ -6,6 +6,9 @@ SillyTavern 안에서 쓰는 NovelAI 브라우저 + 그림체 라이브러리.
 그 상태를 **그림체**로 저장해뒀다가 언제든 다시 꺼내 쓸 수 있습니다.
 패널 안에서 태그를 고쳐가며 계속 뽑고, 마음에 드는 결과는 채팅에 바로 삽입합니다.
 
+NovelAI Diffusion **V5 Full / V5 Curated**와 네이티브 알파 투명 배경 출력을 지원합니다.
+V5에서 아직 출시되지 않은 Precise Reference와 Vibe Transfer는 등록 데이터를 지우지 않고 요청에서만 제외합니다.
+
 ## 설치
 
 ### 1) 확장 (필수)
@@ -83,10 +86,18 @@ image가 없으면 아무것도 바꾸지 않고 400을 돌려주므로 안전�
 - JSON 내보내기/가져오기는 그림체와 캐릭터를 **한 파일**(`naistudio-library.json`)에 담습니다
 
 ### 캐릭터 위치
-NovelAI 공식 클라이언트는 캐릭터 좌표로 **5×5 격자(0.1 / 0.3 / 0.5 / 0.7 / 0.9)** 만 사용합니다.
-그래서 NaiStudio도 같은 격자 선택기를 쓰고, 저장돼 있던 임의의 값(예: 0.35)은 전송 직전과
-서버 양쪽에서 가장 가까운 격자점으로 스냅합니다. `위치 지정` 체크를 끄면 좌표를 보내지 않고
-NAI가 알아서 배치합니다(`use_coords: false`).
+V5는 X/Y 슬라이더로 캔버스 전체에 캐릭터를 자유롭게 배치합니다. V4 계열은 기존 공식 동작과 같은
+**5×5 격자(0.1 / 0.3 / 0.5 / 0.7 / 0.9)** 를 사용하고, 임의 좌표는 가장 가까운 격자점으로
+스냅합니다. `위치 지정`을 끄면 좌표를 보내지 않고 NAI가 알아서 배치합니다(`use_coords: false`).
+
+### V5와 투명 배경
+
+- 모델: `nai-diffusion-5-full`, `nai-diffusion-5-curated`
+- 신규 설치 기본값: 23 steps, Guidance 7, DYN/Decrisper 켜짐
+- `투명 배경 (V5)`을 켜면 `transparent background` 태그를 중복 없이 덧붙이고
+  `straight_alpha`를 전송해 실제 알파 채널이 있는 PNG를 받습니다.
+- V5에서 Variety+는 비활성화되며, 출시 시점에 미지원인 Vibe Transfer / Precise Reference는 전송하지 않습니다.
+- V5의 공식 신규 태그(`depthness`, 복잡도, 알파, visual novel 계열)를 자동완성에 포함합니다.
 
 ### 메타데이터 읽기
 - NovelAI `tEXt`/`iTXt`/`zTXt` (Comment JSON, v4 char_captions + centers 포함)
@@ -127,7 +138,7 @@ Vibe / Director Reference는 접어도 **사용 체크박스는 헤더에 남아
 
 ### 생성 패널
 - 프롬프트 / UC / 캐릭터별 프롬프트·UC·좌표
-- 모델·해상도·steps·guidance·rescale·sampler·scheduler·시드·SMEA·Variety+·Decrisper
+- 모델·해상도·steps·guidance·rescale·sampler·scheduler·시드·SMEA·Variety+·Decrisper·V5 투명 배경
 - **시드 `-1` = 랜덤**(기본값). 특정 숫자를 넣으면 그 시드로 고정됩니다.
   주사위 버튼은 -1로 되돌리고, 자물쇠 버튼은 마지막 결과의 시드를 넣습니다.
 - 이미지를 드롭했을 때 고를 수 있는 것: **전부 적용 · 그림체로 저장 · 바이브 · 캐릭터 레퍼런스**
@@ -140,10 +151,11 @@ Vibe / Director Reference는 접어도 **사용 체크박스는 헤더에 남아
 캐릭터에 붙인 레퍼런스는 서버에서 그 캐릭터의 `char_caption`/좌표에 묶여 나가므로 "이 얼굴은 이 캐릭터" 로 해석됩니다.
 전체 + 캐릭터 합쳐 최대 4장이며, 초과분은 경고와 함께 잘립니다.
 모든 레퍼런스는 전송 전에 NAI가 허용하는 캔버스(1024×1536 / 1536×1024 / 1472×1472)로 자동 레터박싱됩니다.
+현재 이 기능은 V4.5 전용입니다. V5 지원이 공식 출시되기 전까지 V5 요청에서는 안전하게 제외됩니다.
 
 ### 헬퍼
 - **태그 자동완성** (기본 danbooru 태그 + 저장된 그림체/히스토리에서 학습)
-- **가중치 조절** `Ctrl+↑/↓` — v4는 `1.1::tag::`, v3는 `{tag}`/`[tag]`
+- **가중치 조절** `Ctrl+↑/↓` — v4/v5는 `1.1::tag::`, v3는 `{tag}`/`[tag]`
 - **태그 정리** 중복 제거·공백 정규화
 - `Ctrl+Enter` 생성
 
@@ -205,5 +217,8 @@ NaiStudio는 채팅 상태와 무관하게 고정 폴더 하나만 씁니다.
 바이브 이미지 원본(base64)은 그림체에 "소스 포함"으로 저장할 때만 들어갑니다.
 
 ## 참고
+
+- [NovelAI Diffusion V5 공식 발표](https://journal.novelai.net/image-generation-novelai-diffusion-v5-is-here-c2df7c6b8d2d/)
+- [NovelAI 이미지 생성 공식 문서](https://docs.novelai.net/en/image/)
 
 NAI 프록시 구조는 [AutoPic](https://github.com/SillyGgu/AutoPic) (SillyGgu) 을 참고했습니다.

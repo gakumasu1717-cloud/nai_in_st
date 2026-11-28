@@ -192,6 +192,7 @@
                         <label class="ss-checkline"><input type="checkbox" id="ss_decrisper"> Decrisper</label>
                         <label class="ss-checkline"><input type="checkbox" id="ss_sm"> SMEA</label>
                         <label class="ss-checkline"><input type="checkbox" id="ss_sm_dyn"> DYN</label>
+                        <label class="ss-checkline" id="ss_transparent_wrap"><input type="checkbox" id="ss_transparent"> 투명 배경 (V5)</label>
                     </div>
                 </div>
 
@@ -261,7 +262,7 @@
                 <input type="file" id="ss_vibe_input" accept="image/*" multiple class="ss-file-input">
             </div>
             <div id="ss_vibe_list" class="ss-vibe-list"></div>
-            <div class="ss-hint">v4 모델은 서버에서 encode-vibe 로 인코딩 후 전송됩니다(캐시됨). ST 기본 백엔드에서는 무시됩니다.</div>
+            <div class="ss-hint" id="ss_vibe_hint">v4 모델은 서버에서 encode-vibe 로 인코딩 후 전송됩니다(캐시됨). ST 기본 백엔드에서는 무시됩니다.</div>
         </div>
 
         <div class="ss-section" data-collapse="refSection">
@@ -273,6 +274,9 @@
             <div class="ss-hint">
                 그림 전체용과 캐릭터별 레퍼런스를 여기서 한 번에 관리합니다.
                 생성할 때 <b>한 요청에 함께</b> 전송되며, 합쳐서 최대 4장입니다.
+            </div>
+            <div class="ss-hint ss-warn" id="ss_v5_source_notice" hidden>
+                V5는 출시 시점에 Precise Reference와 Vibe Transfer를 아직 지원하지 않습니다. 등록 자료는 보존되지만 V5 요청에서는 제외됩니다.
             </div>
             <div id="ss_ref_list" class="ss-ref-list"></div>
             <input type="file" id="ss_ref_input" accept="image/*" class="ss-file-input">

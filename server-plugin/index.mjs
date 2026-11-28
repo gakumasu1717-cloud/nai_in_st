@@ -72,6 +72,10 @@ function isV4Model(model) {
     return typeof model === 'string' && model.includes('nai-diffusion-4');
 }
 
+function isV5Model(model) {
+    return typeof model === 'string' && model.includes('nai-diffusion-5');
+}
+
 function calculateSkipCfgAboveSigma(width, height, model) {
     const magic = model?.includes('nai-diffusion-4-5') ? SIGMA_MAGIC_NUMBER_V4_5 : SIGMA_MAGIC_NUMBER;
     return Math.pow((width * height) / REFERENCE_PIXEL_COUNT, 0.5) * magic;
@@ -92,17 +96,18 @@ function snapCenterValue(value) {
         Math.abs(step - number) < Math.abs(best - number) ? step : best, CENTER_STEPS[2]);
 }
 
-function normalizeCenter(center, index = 0, total = 1) {
+function normalizeCenter(center, index = 0, total = 1, freePosition = false) {
     const x = Number(center?.x);
     const y = Number(center?.y);
     if (Number.isFinite(x) && Number.isFinite(y)) {
+        if (freePosition) return { x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
         return { x: snapCenterValue(x), y: snapCenterValue(y) };
     }
     const layout = CENTER_LAYOUTS[Math.min(5, Math.max(1, total))] ?? CENTER_LAYOUTS[5];
     return { x: CENTER_STEPS[layout[index % layout.length]], y: 0.5 };
 }
 
-function normalizeCharacters(list) {
+function normalizeCharacters(list, freePosition = false) {
     if (!Array.isArray(list)) return [];
     return list
         .map(item => (typeof item === 'string' ? { prompt: item } : item))
@@ -110,7 +115,7 @@ function normalizeCharacters(list) {
         .map((item, index, array) => ({
             prompt: String(item.prompt).trim(),
             uc: String(item.uc ?? '').trim(),
-            center: normalizeCenter(item.center, index, array.length),
+            center: normalizeCenter(item.center, index, array.length, freePosition),
             enabled: true,
         }));
 }
@@ -161,7 +166,7 @@ async function encodeVibe(imageB64, model, key) {
 export const info = {
     id: 'naistudio',
     name: 'NaiStudio NAI Bridge',
-    description: 'NovelAI 생성 프록시 — cfg_rescale, v4 캐릭터 프롬프트, vibe transfer, director reference 지원.',
+    description: 'NovelAI 생성 프록시 — V5/알파 투명도, 캐릭터 프롬프트, V4 vibe transfer/reference 지원.',
 };
 
 /**
@@ -169,7 +174,7 @@ export const info = {
  */
 export async function init(router) {
     router.get('/ping', (_request, response) => {
-        response.json({ ok: true, plugin: info.id, version: 1 });
+        response.json({ ok: true, plugin: info.id, version: 2 });
     });
 
     router.post('/generate-image', async (request, response) => {
@@ -182,25 +187,29 @@ export async function init(router) {
         }
 
         try {
-            const model = body.model || 'nai-diffusion-4-5-full';
+            const model = body.model || 'nai-diffusion-5-full';
+            const v5 = isV5Model(model);
             const width = Number(body.width) || 832;
             const height = Number(body.height) || 1216;
             const seed = Number.isInteger(body.seed) && body.seed >= 0
                 ? body.seed
                 : Math.floor(Math.random() * 9999999999);
 
-            const characters = normalizeCharacters(body.characterPrompts);
+            const characters = normalizeCharacters(body.characterPrompts, v5);
             const useCoords = body.use_coords !== false && characters.length > 0;
 
             /* ── Vibe Transfer ── */
-            const rawVibes = Array.isArray(body.reference_image_multiple) ? body.reference_image_multiple : [];
+            const requestedVibes = Array.isArray(body.reference_image_multiple) ? body.reference_image_multiple : [];
+            const rawVibes = v5 ? [] : requestedVibes;
             const rawInfo = Array.isArray(body.reference_information_extracted_multiple) ? body.reference_information_extracted_multiple : [];
             const rawStrength = Array.isArray(body.reference_strength_multiple) ? body.reference_strength_multiple : [];
 
             let vibeImages = rawVibes;
             let vibeInfo = rawInfo;
             let vibeStrength = rawStrength;
-            let warning = '';
+            let warning = v5 && requestedVibes.length > 0
+                ? 'V5는 아직 Vibe Transfer를 지원하지 않아 제외했습니다.'
+                : '';
 
             if (rawVibes.length > 0 && isV4Model(model)) {
                 const encoded = [];
@@ -237,7 +246,7 @@ export async function init(router) {
             }
 
             /* ── Director Reference (전역 + 캐릭터별을 한 번에) ── */
-            const references = Array.isArray(body.director_references) && body.director_references.length > 0
+            const requestedReferences = Array.isArray(body.director_references) && body.director_references.length > 0
                 ? body.director_references
                 : (body.reference_image ? [{
                     image: body.reference_image,
@@ -246,6 +255,12 @@ export async function init(router) {
                     mode: body.reference_mode,
                     charIndex: null,
                 }] : []);
+            const references = v5 ? [] : requestedReferences;
+
+            if (v5 && requestedReferences.length > 0) {
+                warning = [warning, 'V5는 아직 Precise Reference를 지원하지 않아 제외했습니다.']
+                    .filter(Boolean).join(' / ');
+            }
 
             const usableReferences = references
                 .filter(ref => typeof ref?.image === 'string' && ref.image)
@@ -280,7 +295,11 @@ export async function init(router) {
                     .filter(Boolean).join(' / ');
             }
 
-            const basePrompt = String(body.prompt ?? '').trim();
+            const rawPrompt = String(body.prompt ?? '').trim();
+            const basePrompt = body.transparent && v5
+                && !/(^|,)\s*(?:[\d.]+::)?transparent background(?:::)?\s*(,|$)/i.test(rawPrompt)
+                ? `${rawPrompt.replace(/,\s*$/, '')}, transparent background`.replace(/^,\s*/, '')
+                : rawPrompt;
             const baseNegative = String(body.negative_prompt ?? '').trim();
 
             console.debug(`[NaiStudio] generate | model=${model} ${width}x${height} seed=${seed} chars=${characters.length} vibe=${vibeImages.length} ref=${usableReferences.length}`);
@@ -293,17 +312,17 @@ export async function init(router) {
                     input: basePrompt,
                     model,
                     parameters: {
-                        params_version: 3,
+                        params_version: isV4Model(model) || v5 ? 4 : 3,
                         prefer_brownian: true,
                         negative_prompt: baseNegative,
                         width,
                         height,
-                        scale: Number(body.scale ?? 5),
+                        scale: Number(body.scale ?? (v5 ? 7 : 5)),
                         cfg_rescale: Number(body.cfg_rescale ?? 0),
                         seed,
                         sampler: body.sampler || 'k_euler_ancestral',
                         noise_schedule: body.scheduler || 'karras',
-                        steps: Number(body.steps ?? 28),
+                        steps: Number(body.steps ?? (v5 ? 23 : 28)),
                         n_samples: 1,
                         ucPreset: 0,
                         qualityToggle: false,
@@ -316,9 +335,13 @@ export async function init(router) {
                         sm: !!body.sm,
                         sm_dyn: !!body.sm_dyn,
                         uncond_scale: 1,
-                        skip_cfg_above_sigma: body.variety_boost
+                        skip_cfg_above_sigma: body.variety_boost && !v5
                             ? calculateSkipCfgAboveSigma(width, height, model)
                             : null,
+                        ...(body.transparent && v5 ? {
+                            straight_alpha: true,
+                            tag_hint_transparent_background: true,
+                        } : {}),
                         use_coords: useCoords,
                         characterPrompts: characters,
                         reference_image_multiple: vibeImages,
